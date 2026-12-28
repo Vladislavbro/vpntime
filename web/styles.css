@@ -227,7 +227,8 @@ body {
 
 .stop-icon {
   flex: 0 0 auto;
-  opacity: 0.9;
+  color: #ef4444;
+  opacity: 1;
 }
 
 .error-text {

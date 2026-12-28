@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 rm -rf dist
 mkdir -p dist
 
-VERSION="${VERSION:-1.1.0}"
+VERSION="${VERSION:-1.1.1}"
 
 echo "Building macOS arm64 (native WKWebView)..."
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/vpntime-macos-arm64 .
@@ -21,7 +21,10 @@ fi
 
 echo "Packaging macOS app bundle..."
 APP_DIR="dist/VPN Time Sync.app"
-mkdir -p "${APP_DIR}/Contents/MacOS"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+if [ -f "assets/AppIcon.icns" ]; then
+  cp assets/AppIcon.icns "${APP_DIR}/Contents/Resources/AppIcon.icns"
+fi
 if [ "$HAS_UNIVERSAL" -eq 1 ] && command -v lipo >/dev/null 2>&1; then
   lipo -create dist/vpntime-macos-arm64 dist/vpntime-macos-amd64 -output "${APP_DIR}/Contents/MacOS/vpn-tz-sync"
 else
@@ -46,6 +49,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <string>${VERSION}</string>
   <key>CFBundleExecutable</key>
   <string>vpn-tz-sync</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>

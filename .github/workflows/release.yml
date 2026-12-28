@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           VERSION="${REF_NAME#v}"
           if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+'; then
-            VERSION="1.1.0"
+            VERSION="1.1.1"
           fi
 
           mkdir -p dist/out
@@ -44,7 +44,8 @@ jobs:
           CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -ldflags="-s -w" -o dist/vpntime-macos-amd64 .
 
           APP_DIR="dist/VPN Time Sync.app"
-          mkdir -p "${APP_DIR}/Contents/MacOS"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          cp assets/AppIcon.icns "${APP_DIR}/Contents/Resources/AppIcon.icns"
           lipo -create dist/vpntime-macos-arm64 dist/vpntime-macos-amd64 -output "${APP_DIR}/Contents/MacOS/vpn-tz-sync"
           chmod +x "${APP_DIR}/Contents/MacOS/vpn-tz-sync"
 
@@ -65,6 +66,8 @@ jobs:
             <string>${VERSION}</string>
             <key>CFBundleExecutable</key>
             <string>vpn-tz-sync</string>
+            <key>CFBundleIconFile</key>
+            <string>AppIcon</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>LSMinimumSystemVersion</key>

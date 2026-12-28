@@ -46,7 +46,7 @@ type appState struct {
 	hasGeo           bool
 	lastGeoAttempt   time.Time
 	runningBrowserID string
-	browserCmd       *exec.Cmd
+	browserProc      *browser.Process
 	browserDone      chan struct{}
 	launchCancel     context.CancelFunc
 	cdpManager       *cdp.Manager
@@ -306,7 +306,7 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 	}
 	allowedOrigin := fmt.Sprintf("http://%s.invalid", originToken)
 
-	cmd, err := browser.LaunchVPN(b, cdpPort, allowedOrigin, info.Timezone, info.Locale)
+	proc, err := browser.LaunchVPN(b, cdpPort, allowedOrigin, info.Timezone, info.Locale)
 	if err != nil {
 		a.setError(err.Error())
 		return err
@@ -316,25 +316,25 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 	doneCh := make(chan struct{})
 
 	a.mu.Lock()
-	a.browserCmd = cmd
+	a.browserProc = proc
 	a.browserDone = doneCh
 	a.launchCancel = launchCancel
 	a.runningBrowserID = b.ID
 	a.lastError = ""
 	a.mu.Unlock()
 
-	go func(started *exec.Cmd, id string, done chan struct{}, cancelFn context.CancelFunc) {
+	go func(started *browser.Process, id string, done chan struct{}, cancelFn context.CancelFunc) {
 		_ = started.Wait()
 		close(done)
 		cancelFn()
 
 		a.mu.Lock()
-		if a.browserCmd == started {
+		if a.browserProc == started {
 			if a.cdpManager != nil {
 				a.cdpManager.Close()
 				a.cdpManager = nil
 			}
-			a.browserCmd = nil
+			a.browserProc = nil
 			a.browserDone = nil
 			a.launchCancel = nil
 			if a.runningBrowserID == id {
@@ -342,16 +342,16 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 			}
 		}
 		a.mu.Unlock()
-	}(cmd, b.ID, doneCh, launchCancel)
+	}(proc, b.ID, doneCh, launchCancel)
 
-	go func(lctx context.Context, port int, origin string, started *exec.Cmd, initial geo.Info) {
+	go func(lctx context.Context, port int, origin string, started *browser.Process, initial geo.Info) {
 		mgr, err := cdp.Connect(lctx, port, origin, initial)
 		if err != nil {
 			if lctx.Err() != nil {
 				return
 			}
 			a.mu.Lock()
-			if a.browserCmd == started {
+			if a.browserProc == started {
 				a.lastError = fmt.Sprintf("CDP: %v", err)
 			}
 			a.mu.Unlock()
@@ -359,7 +359,7 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 		}
 
 		a.mu.Lock()
-		if a.browserCmd != started {
+		if a.browserProc != started {
 			a.mu.Unlock()
 			mgr.Close()
 			return
@@ -372,7 +372,7 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 		if hasLatest {
 			mgr.UpdateGeo(latest)
 		}
-	}(launchCtx, cdpPort, allowedOrigin, cmd, info)
+	}(launchCtx, cdpPort, allowedOrigin, proc, info)
 
 	return nil
 }
@@ -386,11 +386,11 @@ func (a *appState) stop() {
 func (a *appState) stopLocked() {
 	a.mu.Lock()
 	mgr := a.cdpManager
-	cmd := a.browserCmd
+	proc := a.browserProc
 	doneCh := a.browserDone
 	cancelFn := a.launchCancel
 	a.cdpManager = nil
-	a.browserCmd = nil
+	a.browserProc = nil
 	a.browserDone = nil
 	a.launchCancel = nil
 	a.runningBrowserID = ""
@@ -411,18 +411,15 @@ func (a *appState) stopLocked() {
 		}
 	}
 
-	if cmd != nil && cmd.Process != nil {
-		if runtime.GOOS != "windows" {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			if doneCh != nil {
-				select {
-				case <-doneCh:
-					return
-				case <-time.After(500 * time.Millisecond):
-				}
+	if proc != nil {
+		if proc.Terminate() && doneCh != nil {
+			select {
+			case <-doneCh:
+				return
+			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		_ = cmd.Process.Kill()
+		_ = proc.Kill()
 	}
 }
 

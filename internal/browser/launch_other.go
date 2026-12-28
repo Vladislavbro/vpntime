@@ -1,0 +1,7 @@
+//go:build !darwin
+
+package browser
+
+func startBrowserProcess(b Browser, args []string, tz string) (*Process, error) {
+	return startDirectProcess(b, args, tz)
+}

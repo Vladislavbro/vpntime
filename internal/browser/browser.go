@@ -7,12 +7,71 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 type Browser struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"-"`
+}
+
+// Process represents a launched browser instance regardless of whether it was
+// started directly or via macOS LaunchServices.
+type Process struct {
+	waitFn      func() error
+	terminateFn func() bool
+	killFn      func() error
+}
+
+func (p *Process) Wait() error {
+	if p == nil || p.waitFn == nil {
+		return nil
+	}
+	return p.waitFn()
+}
+
+func (p *Process) Terminate() bool {
+	if p == nil || p.terminateFn == nil {
+		return false
+	}
+	return p.terminateFn()
+}
+
+func (p *Process) Kill() error {
+	if p == nil || p.killFn == nil {
+		return nil
+	}
+	return p.killFn()
+}
+
+func newCmdProcess(cmd *exec.Cmd) *Process {
+	return &Process{
+		waitFn: cmd.Wait,
+		terminateFn: func() bool {
+			if runtime.GOOS == "windows" || cmd.Process == nil {
+				return false
+			}
+			return cmd.Process.Signal(syscall.SIGTERM) == nil
+		},
+		killFn: func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return cmd.Process.Kill()
+		},
+	}
+}
+
+func startDirectProcess(b Browser, args []string, tz string) (*Process, error) {
+	cmd := exec.Command(b.Path, args...)
+	if runtime.GOOS != "windows" && tz != "" {
+		cmd.Env = replaceEnv(os.Environ(), "TZ", tz)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", b.Name, err)
+	}
+	return newCmdProcess(cmd), nil
 }
 
 func DataDir() string {
@@ -25,7 +84,7 @@ func DataDir() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("vpn-tz-sync-%d", os.Getuid()))
 }
 
-func LaunchVPN(b Browser, cdpPort int, allowedOrigin, tz, locale string) (*exec.Cmd, error) {
+func LaunchVPN(b Browser, cdpPort int, allowedOrigin, tz, locale string) (*Process, error) {
 	profileDir := filepath.Join(DataDir(), "profiles", b.ID)
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create profile dir: %w", err)
@@ -50,15 +109,7 @@ func LaunchVPN(b Browser, cdpPort int, allowedOrigin, tz, locale string) (*exec.
 		args = append(args, fmt.Sprintf("--lang=%s", locale))
 	}
 
-	cmd := exec.Command(b.Path, args...)
-	if runtime.GOOS != "windows" && tz != "" {
-		cmd.Env = replaceEnv(os.Environ(), "TZ", tz)
-	}
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", b.Name, err)
-	}
-	return cmd, nil
+	return startBrowserProcess(b, args, tz)
 }
 
 func LaunchUIWindow(browsers []Browser, url string) (*exec.Cmd, error) {

@@ -41,50 +41,46 @@ body {
 .topbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
+  min-height: 24px;
 }
 
-.location {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.location-text {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.location-text.error {
-  color: var(--red);
-}
-
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+.update-pill {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
   border: none;
-  background: transparent;
-  color: var(--text-quiet);
+  background: var(--accent);
+  color: #0d0d0f;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   cursor: pointer;
   flex: 0 0 auto;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, transform 0.08s ease, opacity 0.15s ease;
 }
 
-.icon-btn:hover {
-  background: var(--surface);
-  color: var(--text);
+.update-pill:hover:not(:disabled) {
+  background: var(--accent-hover);
 }
 
-.icon-btn.spinning svg {
+.update-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.update-pill:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.update-icon {
+  flex: 0 0 auto;
+}
+
+.update-spin {
   animation: spin 0.75s linear infinite;
 }
 
@@ -119,13 +115,6 @@ body {
   font-weight: 400;
   color: var(--text-muted);
   min-height: 18px;
-}
-
-.hero-local {
-  margin-top: 18px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-quiet);
 }
 
 .controls {

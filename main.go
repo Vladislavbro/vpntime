@@ -27,8 +27,11 @@ import (
 	"vpn-tz-sync/internal/browser"
 	"vpn-tz-sync/internal/cdp"
 	"vpn-tz-sync/internal/geo"
+	"vpn-tz-sync/internal/updater"
 	"vpn-tz-sync/web"
 )
+
+var appVersion = "dev"
 
 const (
 	geoPollRunningInterval = 15 * time.Second
@@ -36,9 +39,10 @@ const (
 )
 
 type appState struct {
-	opMu  sync.Mutex
-	uiMu  sync.Mutex
-	geoMu sync.Mutex
+	opMu     sync.Mutex
+	uiMu     sync.Mutex
+	geoMu    sync.Mutex
+	updateMu sync.Mutex
 
 	mu               sync.RWMutex
 	browsers         []browser.Browser
@@ -56,15 +60,23 @@ type appState struct {
 	lastUIDisconnect time.Time
 	uiExitedAt       time.Time
 	lastError        string
+	upd              *updater.Updater
+	updateAvailable  string
+	updateStatus     string
+	updateError      string
 }
 
 type stateResponse struct {
+	AppVersion       string            `json:"appVersion"`
 	Browsers         []browser.Browser `json:"browsers"`
 	Geo              *geo.Info         `json:"geo,omitempty"`
 	RunningBrowserID string            `json:"runningBrowserId"`
 	CDPConnected     bool              `json:"cdpConnected"`
 	ActiveSessions   int               `json:"activeSessions"`
 	LastError        string            `json:"lastError"`
+	UpdateAvailable  string            `json:"updateAvailable,omitempty"`
+	UpdateStatus     string            `json:"updateStatus,omitempty"`
+	UpdateError      string            `json:"updateError,omitempty"`
 }
 
 func (a *appState) snapshot() stateResponse {
@@ -72,9 +84,13 @@ func (a *appState) snapshot() stateResponse {
 	defer a.mu.RUnlock()
 
 	resp := stateResponse{
+		AppVersion:       appVersion,
 		Browsers:         a.browsers,
 		RunningBrowserID: a.runningBrowserID,
 		LastError:        a.lastError,
+		UpdateAvailable:  a.updateAvailable,
+		UpdateStatus:     a.updateStatus,
+		UpdateError:      a.updateError,
 	}
 	if a.hasGeo {
 		info := a.geo
@@ -255,6 +271,83 @@ func (a *appState) setError(msg string) {
 	a.mu.Lock()
 	a.lastError = msg
 	a.mu.Unlock()
+}
+
+func (a *appState) checkUpdate(ctx context.Context) {
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+
+	a.mu.RLock()
+	upd := a.upd
+	status := a.updateStatus
+	a.mu.RUnlock()
+	if upd == nil || status != "" {
+		return
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	tag, available, err := upd.CheckLatest(checkCtx, appVersion)
+	if err != nil {
+		return
+	}
+
+	a.mu.Lock()
+	if a.updateStatus == "" {
+		if available {
+			a.updateAvailable = tag
+		} else {
+			a.updateAvailable = ""
+		}
+	}
+	a.mu.Unlock()
+}
+
+func (a *appState) startUpdate(ctx context.Context, shutdown context.CancelFunc) error {
+	a.mu.Lock()
+	upd := a.upd
+	if upd == nil {
+		a.mu.Unlock()
+		return errors.New("обновление недоступно")
+	}
+	if a.updateStatus != "" {
+		a.mu.Unlock()
+		return nil
+	}
+	tag := a.updateAvailable
+	if tag == "" {
+		a.mu.Unlock()
+		return errors.New("нет доступного обновления")
+	}
+	a.updateStatus = "updating"
+	a.updateError = ""
+	a.mu.Unlock()
+
+	go func() {
+		updateCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+		defer cancel()
+
+		err := upd.Apply(updateCtx, tag, func() {
+			a.stop()
+		})
+		if err != nil {
+			a.mu.Lock()
+			a.updateStatus = ""
+			a.updateError = err.Error()
+			a.mu.Unlock()
+			return
+		}
+
+		a.mu.Lock()
+		a.updateStatus = "restarting"
+		a.mu.Unlock()
+
+		time.Sleep(250 * time.Millisecond)
+		shutdown()
+	}()
+
+	return nil
 }
 
 func (a *appState) launch(ctx context.Context, browserID string) error {
@@ -492,6 +585,8 @@ func main() {
 	port := flag.Int("port", 0, "local HTTP port (0 for random free port)")
 	flag.Parse()
 
+	updater.CleanupOldBinary()
+
 	if !*noUI && preflightUI() {
 		return
 	}
@@ -504,11 +599,41 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	upd, err := updater.Default()
+	if err != nil {
+		log.Printf("updater disabled: %v", err)
+	}
+
 	state := &appState{
 		browsers: browser.Detect(),
+		upd:      upd,
 	}
 
 	go state.refreshGeo(ctx, true)
+
+	if upd != nil {
+		go func() {
+			initial := time.NewTimer(2 * time.Second)
+			defer initial.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-initial.C:
+				state.checkUpdate(ctx)
+			}
+
+			ticker := time.NewTicker(updater.CheckInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					state.checkUpdate(ctx)
+				}
+			}
+		}()
+	}
 
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -605,7 +730,7 @@ func main() {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		state.refreshGeo(ctx, true)
+		state.refreshGeo(ctx, false)
 		writeJSON(w, http.StatusOK, state.snapshot())
 	})
 
@@ -636,6 +761,21 @@ func main() {
 			return
 		}
 		state.stop()
+		writeJSON(w, http.StatusOK, state.snapshot())
+	})
+
+	mux.HandleFunc("/api/update", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := state.startUpdate(ctx, cancel); err != nil {
+			state.mu.Lock()
+			state.updateError = err.Error()
+			state.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, state.snapshot())
+			return
+		}
 		writeJSON(w, http.StatusOK, state.snapshot())
 	})
 

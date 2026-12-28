@@ -5,17 +5,18 @@ cd "$(dirname "$0")"
 rm -rf dist
 mkdir -p dist
 
-VERSION="${VERSION:-1.1.2}"
+VERSION="${VERSION:-1.1.3}"
+LDFLAGS="-s -w -X main.appVersion=${VERSION}"
 
 echo "Building macOS arm64 (native WKWebView)..."
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/vpntime-macos-arm64 .
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/vpntime-macos-arm64 .
 
 echo "Building macOS amd64 (native WKWebView)..."
-if CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -ldflags="-s -w" -o dist/vpntime-macos-amd64 . 2>/dev/null; then
+if CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -ldflags="${LDFLAGS}" -o dist/vpntime-macos-amd64 . 2>/dev/null; then
   HAS_UNIVERSAL=1
 else
   echo "Cross-arch CGO unavailable, falling back to CGO_ENABLED=0 for macOS amd64..."
-  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/vpntime-macos-amd64 .
+  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/vpntime-macos-amd64 .
   HAS_UNIVERSAL=0
 fi
 
@@ -77,11 +78,11 @@ if command -v ditto >/dev/null 2>&1; then
 fi
 
 echo "Building Windows amd64..."
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o dist/vpntime-windows-amd64.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS} -H=windowsgui" -o dist/vpntime-windows-amd64.exe .
 
 echo "Building Linux amd64 & arm64..."
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/vpntime-linux-amd64 .
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/vpntime-linux-arm64 .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/vpntime-linux-amd64 .
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="${LDFLAGS}" -o dist/vpntime-linux-arm64 .
 
 echo "Done. Built artifacts:"
 ls -lh dist

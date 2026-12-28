@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" translate="no" class="notranslate">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="utf-8">
   <meta name="google" content="notranslate">
@@ -12,21 +12,21 @@
 <body>
   <main class="app">
     <header class="topbar">
-      <div class="location" id="locationWrap">
-        <span class="location-text" id="locationText">...</span>
-      </div>
-      <button class="icon-btn" id="refreshBtn" type="button" title="Обновить" aria-label="Обновить">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-          <polyline points="21 3 21 9 15 9"></polyline>
+      <button class="update-pill hidden" id="updateBtn" type="button" title="Update app">
+        <svg class="update-icon" id="updateArrowIcon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 12V4"></path>
+          <path d="M4.5 7.5L8 4l3.5 3.5"></path>
         </svg>
+        <svg class="update-icon update-spin hidden" id="updateSpinIcon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"></path>
+        </svg>
+        <span id="updateLabel"></span>
       </button>
     </header>
 
     <section class="hero">
       <div class="hero-time" id="vpnTime">--:--:--</div>
       <div class="hero-tz" id="vpnTz"></div>
-      <div class="hero-local" id="localTime">ПК --:--</div>
     </section>
 
     <footer class="controls">
@@ -35,7 +35,7 @@
         <svg class="stop-icon hidden" id="stopIcon" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
           <rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="currentColor"></rect>
         </svg>
-        <span id="ctaLabel">Запустить</span>
+        <span id="ctaLabel">Start</span>
       </button>
       <p class="error-text hidden" id="errorText"></p>
     </footer>

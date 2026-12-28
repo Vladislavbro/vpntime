@@ -8,19 +8,17 @@ const state = {
 };
 
 const apiToken = document.querySelector('meta[name="app-token"]')?.content || "";
-const locationWrap = document.getElementById("locationWrap");
-const locationText = document.getElementById("locationText");
-const refreshBtn = document.getElementById("refreshBtn");
+const updateBtn = document.getElementById("updateBtn");
+const updateArrowIcon = document.getElementById("updateArrowIcon");
+const updateSpinIcon = document.getElementById("updateSpinIcon");
+const updateLabel = document.getElementById("updateLabel");
 const vpnTimeEl = document.getElementById("vpnTime");
 const vpnTzEl = document.getElementById("vpnTz");
-const localTimeEl = document.getElementById("localTime");
 const browserList = document.getElementById("browserList");
 const ctaBtn = document.getElementById("ctaBtn");
 const stopIcon = document.getElementById("stopIcon");
 const ctaLabel = document.getElementById("ctaLabel");
 const errorText = document.getElementById("errorText");
-
-const localTZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 function apiHeaders(extra = {}) {
   return {
@@ -38,27 +36,25 @@ async function readJSONSafe(res) {
   throw new Error(text || `HTTP ${res.status}`);
 }
 
-function formatClock(date, tz, withSeconds) {
+function formatClock(date, tz) {
   try {
-    const opts = {
+    return new Intl.DateTimeFormat("ru-RU", {
       timeZone: tz,
       hour: "2-digit",
       minute: "2-digit",
+      second: "2-digit",
       hour12: false,
-    };
-    if (withSeconds) opts.second = "2-digit";
-    return new Intl.DateTimeFormat("ru-RU", opts).format(date);
+    }).format(date);
   } catch {
-    return withSeconds ? "--:--:--" : "--:--";
+    return "--:--:--";
   }
 }
 
 function updateClocks() {
   const now = new Date();
-  localTimeEl.textContent = `ПК ${formatClock(now, localTZ, false)}`;
   const vpnTZ = state.data?.geo?.timezone;
   if (vpnTZ) {
-    vpnTimeEl.textContent = formatClock(now, vpnTZ, true);
+    vpnTimeEl.textContent = formatClock(now, vpnTZ);
     vpnTzEl.textContent = vpnTZ;
   } else {
     vpnTimeEl.textContent = "--:--:--";
@@ -73,7 +69,7 @@ function renderBrowsers(browsers, runningId) {
       browserList.innerHTML = "";
       const empty = document.createElement("div");
       empty.className = "segments-empty";
-      empty.textContent = "Браузеры не найдены";
+      empty.textContent = "No browsers found";
       browserList.appendChild(empty);
     }
     return;
@@ -120,49 +116,59 @@ function render() {
   const d = state.data;
   if (!d) return;
 
-  const geo = d.geo;
-  const hasGeo = Boolean(geo && geo.ip && geo.timezone);
   const running = Boolean(d.runningBrowserId);
-
-  locationText.classList.remove("error");
-  if (hasGeo) {
-    const place = geo.city
-      ? [geo.city, geo.countryCode || geo.country].filter(Boolean).join(", ")
-      : (geo.country || geo.countryCode || geo.ip);
-    locationText.textContent = place;
-    locationWrap.title = geo.ip;
-  } else if (d.lastError) {
-    locationText.classList.add("error");
-    locationText.textContent = "Offline";
-    locationWrap.title = "";
-  } else {
-    locationText.textContent = "...";
-    locationWrap.title = "";
-  }
 
   renderBrowsers(d.browsers || [], d.runningBrowserId || "");
 
   if (running) {
     stopIcon.classList.remove("hidden");
-    ctaLabel.textContent = "Остановить";
+    ctaLabel.textContent = "Stop";
     ctaBtn.classList.add("running");
     ctaBtn.disabled = state.busy;
   } else {
     stopIcon.classList.add("hidden");
-    ctaLabel.textContent = state.busy ? "..." : "Запустить";
+    ctaLabel.textContent = state.busy ? "..." : "Start";
     ctaBtn.classList.remove("running");
     ctaBtn.disabled = state.busy || !(d.browsers && d.browsers.length > 0);
   }
 
-  if (d.lastError) {
-    errorText.textContent = d.lastError;
+  const errMsg = d.updateError || d.lastError || "";
+  if (errMsg) {
+    errorText.textContent = errMsg;
     errorText.classList.remove("hidden");
   } else {
     errorText.textContent = "";
     errorText.classList.add("hidden");
   }
 
+  renderUpdateButton(d);
   updateClocks();
+}
+
+function renderUpdateButton(d) {
+  const avail = d.updateAvailable || "";
+  const status = d.updateStatus || "";
+  if (!avail && !status) {
+    updateBtn.classList.add("hidden");
+    return;
+  }
+
+  updateBtn.classList.remove("hidden");
+  const isUpdating = status === "updating" || status === "restarting";
+  updateBtn.disabled = isUpdating;
+  updateArrowIcon.classList.toggle("hidden", isUpdating);
+  updateSpinIcon.classList.toggle("hidden", !isUpdating);
+
+  if (status === "restarting") {
+    updateLabel.textContent = "Restarting...";
+    updateBtn.title = "Restarting with the new version";
+  } else if (status === "updating") {
+    updateLabel.textContent = "Updating...";
+    updateBtn.title = "Downloading and verifying update";
+  } else {
+    updateLabel.textContent = avail;
+    updateBtn.title = "Update to " + avail;
+  }
 }
 
 async function fetchState() {
@@ -182,35 +188,46 @@ async function fetchState() {
   }
 }
 
-refreshBtn.addEventListener("click", async () => {
-  if (state.refreshing) return;
+async function refreshGeoOnFocus() {
+  if (state.refreshing || state.busy) return;
   state.refreshing = true;
-  refreshBtn.disabled = true;
-  refreshBtn.classList.add("spinning");
-  const startedAt = Date.now();
   try {
     const res = await fetch("/api/refresh", {
       method: "POST",
       headers: apiHeaders(),
     });
-    const payload = await readJSONSafe(res);
-    if (!state.busy) {
-      state.data = payload;
-      render();
-    }
-  } catch (err) {
-    if (state.data && !state.busy) {
-      state.data.lastError = err instanceof Error ? err.message : String(err);
-      render();
-    }
+    if (!res.ok || state.busy) return;
+    state.data = await readJSONSafe(res);
+    render();
+  } catch {
   } finally {
-    const elapsed = Date.now() - startedAt;
-    const delay = Math.max(0, 300 - elapsed);
-    setTimeout(() => {
-      refreshBtn.classList.remove("spinning");
-      refreshBtn.disabled = false;
-      state.refreshing = false;
-    }, delay);
+    state.refreshing = false;
+  }
+}
+
+window.addEventListener("focus", refreshGeoOnFocus);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    refreshGeoOnFocus();
+  }
+});
+
+updateBtn.addEventListener("click", async () => {
+  if (!state.data) return;
+  const st = state.data.updateStatus || "";
+  if (st === "updating" || st === "restarting") return;
+  try {
+    const res = await fetch("/api/update", {
+      method: "POST",
+      headers: apiHeaders(),
+    });
+    state.data = await readJSONSafe(res);
+    render();
+  } catch (err) {
+    if (state.data) {
+      state.data.updateError = err instanceof Error ? err.message : String(err);
+      render();
+    }
   }
 });
 

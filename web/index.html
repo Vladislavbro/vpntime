@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru" translate="no" class="notranslate">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="app-token" content="__APP_TOKEN__">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VPN Time Sync</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="location" id="locationWrap">
+        <span class="location-text" id="locationText">...</span>
+      </div>
+      <button class="icon-btn" id="refreshBtn" type="button" title="Обновить" aria-label="Обновить">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+          <polyline points="21 3 21 9 15 9"></polyline>
+        </svg>
+      </button>
+    </header>
+
+    <section class="hero">
+      <div class="hero-time" id="vpnTime">--:--:--</div>
+      <div class="hero-tz" id="vpnTz"></div>
+      <div class="hero-local" id="localTime">ПК --:--</div>
+    </section>
+
+    <footer class="controls">
+      <div class="segments" id="browserList"></div>
+      <button class="cta-btn" id="ctaBtn" type="button">
+        <svg class="stop-icon hidden" id="stopIcon" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="currentColor"></rect>
+        </svg>
+        <span id="ctaLabel">Запустить</span>
+      </button>
+      <p class="error-text hidden" id="errorText"></p>
+    </footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

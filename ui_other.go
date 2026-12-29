@@ -79,6 +79,11 @@ func preflightUI() bool {
 		return false
 	}
 
+	// The updater spawns its replacement before shutting down the old UI.
+	if st.UpdateStatus == "updating" || st.UpdateStatus == "restarting" {
+		return false
+	}
+
 	reopenClient := &http.Client{Timeout: 2 * time.Second}
 	reopenReq, err := http.NewRequest(http.MethodPost, inst.URL+"/api/open-ui", nil)
 	if err != nil {

@@ -35,6 +35,7 @@ type Info struct {
 	Timezone       string    `json:"timezone"`
 	Lat            float64   `json:"lat"`
 	Lon            float64   `json:"lon"`
+	HasCoordinates bool      `json:"hasCoordinates"`
 	Locale         string    `json:"locale"`
 	AcceptLanguage string    `json:"acceptLanguage"`
 	Provider       string    `json:"provider"`
@@ -172,10 +173,11 @@ func sanitizeAndValidate(info *Info) error {
 	info.City = strings.TrimSpace(info.City)
 	info.CountryCode = strings.ToUpper(strings.TrimSpace(info.CountryCode))
 
-	if math.IsNaN(info.Lat) || math.IsInf(info.Lat, 0) ||
+	if !info.HasCoordinates || math.IsNaN(info.Lat) || math.IsInf(info.Lat, 0) ||
 		math.IsNaN(info.Lon) || math.IsInf(info.Lon, 0) ||
 		info.Lat < -90 || info.Lat > 90 ||
 		info.Lon < -180 || info.Lon > 180 {
+		info.HasCoordinates = false
 		info.Lat = 0
 		info.Lon = 0
 	}
@@ -240,13 +242,22 @@ func doJSON(ctx context.Context, rawURL string, dst any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, maxGeoResponseBytes)).Decode(dst)
 }
 
-func parseCoords(latStr, lonStr string) (float64, float64) {
+// Missing coordinates must never be treated as a real point on the equator.
+// Zero is valid for either axis, so retain presence separately from the value.
+func numericCoords(lat, lon *float64) (float64, float64, bool) {
+	if lat == nil || lon == nil {
+		return 0, 0, false
+	}
+	return *lat, *lon, true
+}
+
+func parseCoords(latStr, lonStr string) (float64, float64, bool) {
 	lat, err1 := strconv.ParseFloat(strings.TrimSpace(latStr), 64)
 	lon, err2 := strconv.ParseFloat(strings.TrimSpace(lonStr), 64)
 	if err1 != nil || err2 != nil {
-		return 0, 0
+		return 0, 0, false
 	}
-	return lat, lon
+	return lat, lon, true
 }
 
 func fetchGeoJS(ctx context.Context) (Info, error) {
@@ -265,29 +276,30 @@ func fetchGeoJS(ctx context.Context) (Info, error) {
 	if r.Timezone == "" {
 		return Info{}, errors.New("geojs.io: empty timezone")
 	}
-	lat, lon := parseCoords(r.Latitude, r.Longitude)
+	lat, lon, present := parseCoords(r.Latitude, r.Longitude)
 	return Info{
-		IP:          r.IP,
-		Country:     r.Country,
-		CountryCode: r.CountryCode,
-		City:        r.City,
-		Timezone:    r.Timezone,
-		Lat:         lat,
-		Lon:         lon,
-		Provider:    "geojs.io",
+		IP:             r.IP,
+		Country:        r.Country,
+		CountryCode:    r.CountryCode,
+		City:           r.City,
+		Timezone:       r.Timezone,
+		Lat:            lat,
+		Lon:            lon,
+		HasCoordinates: present,
+		Provider:       "geojs.io",
 	}, nil
 }
 
 func fetchIPWhoIs(ctx context.Context) (Info, error) {
 	var r struct {
-		Success     bool    `json:"success"`
-		Message     string  `json:"message"`
-		IP          string  `json:"ip"`
-		Country     string  `json:"country"`
-		CountryCode string  `json:"country_code"`
-		City        string  `json:"city"`
-		Latitude    float64 `json:"latitude"`
-		Longitude   float64 `json:"longitude"`
+		Success     bool     `json:"success"`
+		Message     string   `json:"message"`
+		IP          string   `json:"ip"`
+		Country     string   `json:"country"`
+		CountryCode string   `json:"country_code"`
+		City        string   `json:"city"`
+		Latitude    *float64 `json:"latitude"`
+		Longitude   *float64 `json:"longitude"`
 		Timezone    struct {
 			ID string `json:"id"`
 		} `json:"timezone"`
@@ -301,15 +313,17 @@ func fetchIPWhoIs(ctx context.Context) (Info, error) {
 	if r.Timezone.ID == "" {
 		return Info{}, errors.New("ipwho.is: empty timezone")
 	}
+	lat, lon, present := numericCoords(r.Latitude, r.Longitude)
 	return Info{
-		IP:          r.IP,
-		Country:     r.Country,
-		CountryCode: r.CountryCode,
-		City:        r.City,
-		Timezone:    r.Timezone.ID,
-		Lat:         r.Latitude,
-		Lon:         r.Longitude,
-		Provider:    "ipwho.is",
+		IP:             r.IP,
+		Country:        r.Country,
+		CountryCode:    r.CountryCode,
+		City:           r.City,
+		Timezone:       r.Timezone.ID,
+		Lat:            lat,
+		Lon:            lon,
+		HasCoordinates: present,
+		Provider:       "ipwho.is",
 	}, nil
 }
 
@@ -328,32 +342,34 @@ func fetchIPInfo(ctx context.Context) (Info, error) {
 		return Info{}, errors.New("ipinfo.io: empty timezone")
 	}
 	var lat, lon float64
+	var present bool
 	if parts := strings.Split(r.Loc, ","); len(parts) == 2 {
-		lat, lon = parseCoords(parts[0], parts[1])
+		lat, lon, present = parseCoords(parts[0], parts[1])
 	}
 	return Info{
-		IP:          r.IP,
-		Country:     r.Country,
-		CountryCode: r.Country,
-		City:        r.City,
-		Timezone:    r.Timezone,
-		Lat:         lat,
-		Lon:         lon,
-		Provider:    "ipinfo.io",
+		IP:             r.IP,
+		Country:        r.Country,
+		CountryCode:    r.Country,
+		City:           r.City,
+		Timezone:       r.Timezone,
+		Lat:            lat,
+		Lon:            lon,
+		HasCoordinates: present,
+		Provider:       "ipinfo.io",
 	}, nil
 }
 
 func fetchIPAPICo(ctx context.Context) (Info, error) {
 	var r struct {
-		IP          string  `json:"ip"`
-		CountryName string  `json:"country_name"`
-		CountryCode string  `json:"country_code"`
-		City        string  `json:"city"`
-		Latitude    float64 `json:"latitude"`
-		Longitude   float64 `json:"longitude"`
-		Timezone    string  `json:"timezone"`
-		Error       bool    `json:"error"`
-		Reason      string  `json:"reason"`
+		IP          string   `json:"ip"`
+		CountryName string   `json:"country_name"`
+		CountryCode string   `json:"country_code"`
+		City        string   `json:"city"`
+		Latitude    *float64 `json:"latitude"`
+		Longitude   *float64 `json:"longitude"`
+		Timezone    string   `json:"timezone"`
+		Error       bool     `json:"error"`
+		Reason      string   `json:"reason"`
 	}
 	if err := doJSON(ctx, "https://ipapi.co/json/", &r); err != nil {
 		return Info{}, fmt.Errorf("ipapi.co: %w", err)
@@ -364,14 +380,16 @@ func fetchIPAPICo(ctx context.Context) (Info, error) {
 	if r.Timezone == "" {
 		return Info{}, errors.New("ipapi.co: empty timezone")
 	}
+	lat, lon, present := numericCoords(r.Latitude, r.Longitude)
 	return Info{
-		IP:          r.IP,
-		Country:     r.CountryName,
-		CountryCode: r.CountryCode,
-		City:        r.City,
-		Timezone:    r.Timezone,
-		Lat:         r.Latitude,
-		Lon:         r.Longitude,
-		Provider:    "ipapi.co",
+		IP:             r.IP,
+		Country:        r.CountryName,
+		CountryCode:    r.CountryCode,
+		City:           r.City,
+		Timezone:       r.Timezone,
+		Lat:            lat,
+		Lon:            lon,
+		HasCoordinates: present,
+		Provider:       "ipapi.co",
 	}, nil
 }

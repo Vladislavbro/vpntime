@@ -49,6 +49,9 @@ type appState struct {
 	geo              geo.Info
 	hasGeo           bool
 	lastGeoAttempt   time.Time
+	lastGeoSuccess   time.Time
+	geoError         string
+	fetchGeo         func(context.Context) (geo.Info, error)
 	runningBrowserID string
 	browserProc      *browser.Process
 	browserDone      chan struct{}
@@ -58,6 +61,7 @@ type appState struct {
 	uiClients        int
 	hadUI            bool
 	lastUIDisconnect time.Time
+	uiOpenedAt       time.Time
 	uiExitedAt       time.Time
 	lastError        string
 	upd              *updater.Updater
@@ -71,6 +75,8 @@ type stateResponse struct {
 	Browsers         []browser.Browser `json:"browsers"`
 	Geo              *geo.Info         `json:"geo,omitempty"`
 	RunningBrowserID string            `json:"runningBrowserId"`
+	GeoUnavailable   bool              `json:"geoUnavailable,omitempty"`
+	LastGeoSuccess   *time.Time        `json:"lastGeoSuccess,omitempty"`
 	CDPConnected     bool              `json:"cdpConnected"`
 	ActiveSessions   int               `json:"activeSessions"`
 	LastError        string            `json:"lastError"`
@@ -91,6 +97,14 @@ func (a *appState) snapshot() stateResponse {
 		UpdateAvailable:  a.updateAvailable,
 		UpdateStatus:     a.updateStatus,
 		UpdateError:      a.updateError,
+	}
+	if !a.lastGeoSuccess.IsZero() {
+		when := a.lastGeoSuccess
+		resp.LastGeoSuccess = &when
+	}
+	if a.geoError != "" {
+		resp.GeoUnavailable = true
+		resp.LastError = a.geoError
 	}
 	if a.hasGeo {
 		info := a.geo
@@ -165,8 +179,14 @@ func (a *appState) openUI(url string) {
 
 	a.mu.RLock()
 	browsers := a.browsers
+	current := a.uiCmd
+	clients := a.uiClients
+	opening := !a.uiOpenedAt.IsZero() && a.lastUIDisconnect.IsZero() && time.Since(a.uiOpenedAt) < 4*time.Second
 	a.mu.RUnlock()
 
+	if restoreUI(current, clients, opening) {
+		return
+	}
 	cmd, err := browser.LaunchUIWindow(browsers, url)
 	if err != nil {
 		log.Printf("open UI window: %v", err)
@@ -177,9 +197,9 @@ func (a *appState) openUI(url string) {
 	}
 
 	a.mu.Lock()
-	if a.uiCmd == nil {
-		a.uiCmd = cmd
-	}
+	a.uiCmd = cmd
+	a.uiOpenedAt = time.Now()
+	a.lastUIDisconnect = time.Time{}
 	a.uiExitedAt = time.Time{}
 	a.mu.Unlock()
 
@@ -210,47 +230,57 @@ func (a *appState) closeUI() {
 	}
 }
 
-func (a *appState) refreshGeo(ctx context.Context, force bool) {
+// Serialise every provider request with delivery of its result to the browser.
+// The Start path must always get its own reading, even after a focus refresh.
+func (a *appState) refreshGeo(ctx context.Context, force bool) error {
 	a.geoMu.Lock()
 	defer a.geoMu.Unlock()
 
-	if !force {
-		a.mu.RLock()
-		recent := a.hasGeo && time.Since(a.geo.UpdatedAt) < 2*time.Second
-		a.mu.RUnlock()
-		if recent {
-			return
-		}
-	}
-
 	a.mu.Lock()
+	if !force && a.hasGeo && time.Since(a.geo.UpdatedAt) < 2*time.Second {
+		a.mu.Unlock()
+		return nil
+	}
 	a.lastGeoAttempt = time.Now()
 	a.mu.Unlock()
 
-	info, err := geo.Fetch(ctx)
+	fetch := a.fetchGeo
+	if fetch == nil {
+		fetch = geo.Fetch
+	}
+	info, err := fetch(ctx)
+	a.mu.Lock()
+	mgr := a.cdpManager
 	if err != nil {
-		a.mu.Lock()
-		a.lastError = err.Error()
+		// Invalidate the cached location even if the previous reading was recent.
+		// Leave an existing browser open, but do not serve the old coordinates.
+		a.geoError = err.Error()
+		a.geo = geo.Info{}
+		a.hasGeo = false
 		a.mu.Unlock()
-		return
+		if mgr != nil {
+			mgr.UpdateGeo(geo.Info{})
+		}
+		return err
 	}
 
-	a.mu.Lock()
 	changed := !a.hasGeo ||
 		a.geo.IP != info.IP ||
 		a.geo.Timezone != info.Timezone ||
 		a.geo.Locale != info.Locale ||
+		a.geo.HasCoordinates != info.HasCoordinates ||
 		a.geo.Lat != info.Lat ||
 		a.geo.Lon != info.Lon
 	a.geo = info
 	a.hasGeo = true
-	a.lastError = ""
-	mgr := a.cdpManager
+	a.geoError = ""
+	a.lastGeoSuccess = info.UpdatedAt
 	a.mu.Unlock()
 
 	if changed && mgr != nil {
 		mgr.UpdateGeo(info)
 	}
+	return nil
 }
 
 func (a *appState) findBrowser(id string) (browser.Browser, bool) {
@@ -361,27 +391,27 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 		return err
 	}
 
-	a.stopLocked()
-
+	// A duplicate Start must not close the first browser or discard its tabs.
 	a.mu.RLock()
-	hasGeo := a.hasGeo
+	running := a.runningBrowserID
+	a.mu.RUnlock()
+	if running != "" {
+		if running == b.ID {
+			return nil
+		}
+		err := errors.New("Stop the current browser before switching.")
+		a.setError(err.Error())
+		return err
+	}
+
+	if err := a.refreshGeo(ctx, true); err != nil {
+		return err
+	}
+	a.mu.RLock()
 	info := a.geo
 	a.mu.RUnlock()
-	if !hasGeo {
-		a.refreshGeo(ctx, true)
-		a.mu.RLock()
-		hasGeo = a.hasGeo
-		info = a.geo
-		a.mu.RUnlock()
-	}
-	if !hasGeo || info.Timezone == "" {
-		a.mu.Lock()
-		if a.lastError == "" {
-			a.lastError = "не удалось определить геолокацию VPN"
-		}
-		errMsg := a.lastError
-		a.mu.Unlock()
-		return errors.New(errMsg)
+	if info.Timezone == "" {
+		return errors.New("location unavailable")
 	}
 
 	cdpPort, err := findFreePort()
@@ -451,6 +481,10 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 			return
 		}
 
+		// A refresh can finish while the connection is opening. Publish the
+		// manager and catch up to that result before the next refresh.
+		a.geoMu.Lock()
+		defer a.geoMu.Unlock()
 		a.mu.Lock()
 		if a.browserProc != started {
 			a.mu.Unlock()
@@ -459,10 +493,9 @@ func (a *appState) launch(ctx context.Context, browserID string) error {
 		}
 		a.cdpManager = mgr
 		latest := a.geo
-		hasLatest := a.hasGeo
 		a.mu.Unlock()
 
-		if hasLatest {
+		if latest != initial {
 			mgr.UpdateGeo(latest)
 		}
 	}(launchCtx, cdpPort, allowedOrigin, proc, info)
@@ -587,8 +620,15 @@ func main() {
 
 	updater.CleanupOldBinary()
 
-	if !*noUI && preflightUI() {
-		return
+	if !*noUI {
+		release, err := claimUI()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if release == nil {
+			return
+		}
+		defer release()
 	}
 
 	apiToken, err := generateSecretHex(32)
@@ -636,7 +676,9 @@ func main() {
 	}
 
 	go func() {
-		ticker := time.NewTicker(5 * time.Second)
+		// A forced Start can land between ticks. Keep the 15 s / 60 s network
+		// intervals while bounding extra scheduling latency to one second.
+		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
 			select {

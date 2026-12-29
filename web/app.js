@@ -5,6 +5,7 @@ const state = {
   refreshing: false,
   fetchingState: false,
   renderedBrowsersKey: "",
+  requestId: 0,
 };
 
 const apiToken = document.querySelector('meta[name="app-token"]')?.content || "";
@@ -52,7 +53,7 @@ function formatClock(date, tz) {
 
 function updateClocks() {
   const now = new Date();
-  const vpnTZ = state.data?.geo?.timezone;
+  const vpnTZ = state.busy && !state.data?.runningBrowserId ? "" : state.data?.geo?.timezone;
   if (vpnTZ) {
     vpnTimeEl.textContent = formatClock(now, vpnTZ);
     vpnTzEl.textContent = vpnTZ;
@@ -112,6 +113,23 @@ function syncBrowserButtons(runningId) {
   }
 }
 
+function locationWarning(d) {
+  if (state.busy && !d.runningBrowserId) return "";
+  if (d.geoUnavailable) {
+    const checked = d.lastGeoSuccess && new Date(d.lastGeoSuccess).toLocaleTimeString();
+    if (d.runningBrowserId) {
+      return "Location unavailable. The browser may still use the previous time zone.";
+    }
+    return checked
+      ? "Location unavailable. Last checked at " + checked + ". Try Start again."
+      : "Could not check the location. Check your connection and try Start again.";
+  }
+  if (d.geo && d.geo.hasCoordinates === false) {
+    return "Time zone only. Coordinates are unavailable.";
+  }
+  return "";
+}
+
 function render() {
   const d = state.data;
   if (!d) return;
@@ -127,12 +145,12 @@ function render() {
     ctaBtn.disabled = state.busy;
   } else {
     stopIcon.classList.add("hidden");
-    ctaLabel.textContent = state.busy ? "..." : "Start";
+    ctaLabel.textContent = state.busy ? "Checking location…" : "Start";
     ctaBtn.classList.remove("running");
     ctaBtn.disabled = state.busy || !(d.browsers && d.browsers.length > 0);
   }
 
-  const errMsg = d.updateError || d.lastError || "";
+  const errMsg = state.busy ? "" : locationWarning(d) || d.lastError || d.updateError || "";
   if (errMsg) {
     errorText.textContent = errMsg;
     errorText.classList.remove("hidden");
@@ -174,13 +192,16 @@ function renderUpdateButton(d) {
 async function fetchState() {
   if (state.busy || state.fetchingState) return;
   state.fetchingState = true;
+  const requestId = state.requestId;
   try {
     const res = await fetch("/api/state", {
       cache: "no-store",
       headers: apiHeaders(),
     });
-    if (!res.ok || state.busy) return;
-    state.data = await readJSONSafe(res);
+    if (!res.ok) return;
+    const data = await readJSONSafe(res);
+    if (state.busy || state.refreshing || requestId !== state.requestId) return;
+    state.data = data;
     render();
   } catch {
   } finally {
@@ -191,13 +212,16 @@ async function fetchState() {
 async function refreshGeoOnFocus() {
   if (state.refreshing || state.busy) return;
   state.refreshing = true;
+  const requestId = ++state.requestId;
   try {
     const res = await fetch("/api/refresh", {
       method: "POST",
       headers: apiHeaders(),
     });
-    if (!res.ok || state.busy) return;
-    state.data = await readJSONSafe(res);
+    if (!res.ok) return;
+    const data = await readJSONSafe(res);
+    if (state.busy || requestId !== state.requestId) return;
+    state.data = data;
     render();
   } catch {
   } finally {
@@ -234,6 +258,8 @@ updateBtn.addEventListener("click", async () => {
 ctaBtn.addEventListener("click", async () => {
   if (state.busy || !state.data) return;
   state.busy = true;
+  // Late polling and focus responses must not undo the result of Start or Stop.
+  ++state.requestId;
   render();
   try {
     const running = Boolean(state.data.runningBrowserId);

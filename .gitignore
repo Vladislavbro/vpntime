@@ -1,6 +1,10 @@
 dist/
+.certs/
 .DS_Store
 *.exe
 *.dmg
 *.zip
 *.tar.gz
+*.key
+*.pfx
+*.p12

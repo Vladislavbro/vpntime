@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 rm -rf dist
 mkdir -p dist
 
-VERSION="${VERSION:-1.1.3}"
+VERSION="${VERSION:-1.1.4}"
 LDFLAGS="-s -w -X main.appVersion=${VERSION}"
 
 echo "Building macOS arm64 (native WKWebView)..."
@@ -79,6 +79,40 @@ fi
 
 echo "Building Windows amd64..."
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="${LDFLAGS} -H=windowsgui" -o dist/vpntime-windows-amd64.exe .
+
+if command -v osslsigncode >/dev/null 2>&1; then
+  echo "Signing Windows executable (self-signed Authenticode)..."
+  CERT_DIR="${WIN_SIGN_CERT_DIR:-.certs}"
+  CERT_FILE="${WIN_SIGN_CERT:-${CERT_DIR}/codesign.crt}"
+  KEY_FILE="${WIN_SIGN_KEY:-${CERT_DIR}/codesign.key}"
+  mkdir -p "${CERT_DIR}"
+  if [ ! -f "${CERT_FILE}" ] || [ ! -f "${KEY_FILE}" ]; then
+    echo "Generating self-signed Windows Code Signing certificate in ${CERT_DIR}..."
+    openssl req -x509 -newkey rsa:2048 -nodes \
+      -keyout "${KEY_FILE}" -out "${CERT_FILE}" -days 3650 \
+      -subj "/CN=VPN Time Sync/O=VPN Time Sync" \
+      -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "keyUsage=critical,digitalSignature" \
+      -addext "extendedKeyUsage=critical,codeSigning"
+    chmod 600 "${KEY_FILE}"
+  fi
+  UNSIGNED_EXE="dist/vpntime-windows-amd64.unsigned.exe"
+  mv dist/vpntime-windows-amd64.exe "${UNSIGNED_EXE}"
+  if ! osslsigncode sign \
+    -certs "${CERT_FILE}" -key "${KEY_FILE}" \
+    -n "VPN Time Sync" -h sha256 \
+    -ts http://timestamp.digicert.com \
+    -in "${UNSIGNED_EXE}" -out dist/vpntime-windows-amd64.exe 2>/dev/null; then
+    echo "Timestamp server unreachable, signing without timestamp..."
+    osslsigncode sign \
+      -certs "${CERT_FILE}" -key "${KEY_FILE}" \
+      -n "VPN Time Sync" -h sha256 \
+      -in "${UNSIGNED_EXE}" -out dist/vpntime-windows-amd64.exe
+  fi
+  rm -f "${UNSIGNED_EXE}"
+else
+  echo "WARNING: osslsigncode not found, skipping Windows signing (install with: brew install osslsigncode)"
+fi
 
 echo "Building Linux amd64 & arm64..."
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${LDFLAGS}" -o dist/vpntime-linux-amd64 .
